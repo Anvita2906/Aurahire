@@ -824,6 +824,63 @@ async def list_candidates_for_job(job_id: str, user=Depends(require_recruiter)):
     return {"job": _to_job(job).model_dump(), "candidates": out}
 
 
+# --- Notifications (mutual matches) ---
+@api.get("/notifications")
+async def notifications(user=Depends(current_user)):
+    """For a candidate: recruiter right-swipes targeting them. Marks mutual matches."""
+    if user.get("role") != "candidate":
+        return {"items": []}
+    # Recruiter right-swipes targeting this candidate
+    rsw = await db.recruiter_swipes.find(
+        {"candidate_id": user["id"], "direction": "right"}, {"_id": 0}
+    ).sort("created_at", -1).to_list(200)
+    if not rsw:
+        return {"items": []}
+    # Jobs the candidate applied to (swiped right on)
+    apps = await db.applications.find({"user_id": user["id"]}, {"job_id": 1, "_id": 0}).to_list(500)
+    applied_jobs = {a["job_id"] for a in apps}
+    # Build items with job info
+    job_ids = list({s["job_id"] for s in rsw})
+    jobs = {j["id"]: j for j in await db.jobs.find({"id": {"$in": job_ids}}, {"_id": 0}).to_list(200)}
+    items = []
+    for s in rsw:
+        j = jobs.get(s["job_id"])
+        if not j:
+            continue
+        items.append({
+            "type": "mutual_match" if s["job_id"] in applied_jobs else "recruiter_interest",
+            "job": _to_job(j).model_dump(),
+            "created_at": s["created_at"],
+        })
+    return {"items": items, "unread": len(items)}
+
+
+# --- Recruiter analytics ---
+@api.get("/recruiter/jobs/{job_id}/analytics")
+async def recruiter_analytics(job_id: str, user=Depends(require_recruiter)):
+    job = await db.jobs.find_one({"id": job_id, "posted_by": user["id"]}, {"_id": 0})
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    # Funnel: candidates seen (recruiter swipes), interested (right), applied, interviewing, offer
+    rsw = await db.recruiter_swipes.find({"recruiter_id": user["id"], "job_id": job_id}, {"_id": 0}).to_list(2000)
+    seen = len(rsw)
+    interested = sum(1 for s in rsw if s["direction"] == "right")
+    apps = await db.applications.find({"job_id": job_id}, {"_id": 0}).to_list(500)
+    by_status = {"applied": 0, "interviewing": 0, "offer": 0, "rejected": 0}
+    for a in apps:
+        by_status[a["status"]] = by_status.get(a["status"], 0) + 1
+    return {
+        "job": _to_job(job).model_dump(),
+        "funnel": {
+            "candidates_reviewed": seen,
+            "recruiter_interested": interested,
+            "applied": by_status.get("applied", 0) + by_status.get("interviewing", 0) + by_status.get("offer", 0),
+            "interviewing": by_status.get("interviewing", 0),
+            "offer": by_status.get("offer", 0),
+        }
+    }
+
+
 # --- Messaging ---
 async def _can_access_application(user: dict, app_doc: dict) -> bool:
     if user["id"] == app_doc["user_id"]:

@@ -190,13 +190,15 @@ function PostJobModal({ defaultCompany, onClose, onPosted }) {
 
 function CandidateList({ jobId, onBack }) {
   const [data, setData] = useState(null);
+  const [analytics, setAnalytics] = useState(null);
   const [loading, setLoading] = useState(true);
   const [chatApp, setChatApp] = useState(null);
   const { user } = useAuth();
   useEffect(() => {
-    api.get(`/recruiter/jobs/${jobId}/candidates`).then(({ data }) => setData(data))
-      .catch(() => toast.error("Failed to load candidates"))
-      .finally(() => setLoading(false));
+    Promise.all([
+      api.get(`/recruiter/jobs/${jobId}/candidates`).then(({ data }) => setData(data)),
+      api.get(`/recruiter/jobs/${jobId}/analytics`).then(({ data }) => setAnalytics(data.funnel)).catch(() => {}),
+    ]).finally(() => setLoading(false));
   }, [jobId]);
 
   if (loading) return <div className="flex justify-center py-20"><Loader2 className="h-6 w-6 animate-spin text-zinc-500" /></div>;
@@ -214,6 +216,23 @@ function CandidateList({ jobId, onBack }) {
           <h1 className="font-display text-3xl font-semibold tracking-tighter text-white">{job.title}</h1>
           <p className="text-zinc-500 text-sm mt-1">{candidates.length} candidate{candidates.length === 1 ? "" : "s"} matched</p>
         </div>
+
+        {analytics && (
+          <div data-testid="job-analytics" className="grid grid-cols-2 sm:grid-cols-5 gap-3 mb-8">
+            {[
+              ["Reviewed", analytics.candidates_reviewed],
+              ["Interested", analytics.recruiter_interested],
+              ["Applied", analytics.applied],
+              ["Interviewing", analytics.interviewing],
+              ["Offer", analytics.offer],
+            ].map(([label, val]) => (
+              <div key={label} className="bg-zinc-900 border border-white/10 rounded-xl p-4">
+                <div className="eyebrow mb-1">{label}</div>
+                <div className="font-display text-2xl text-white">{val}</div>
+              </div>
+            ))}
+          </div>
+        )}
 
         {candidates.length === 0 ? (
           <div data-testid="no-candidates" className="rounded-2xl border border-dashed border-white/10 text-center py-16">

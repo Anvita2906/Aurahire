@@ -12,6 +12,7 @@ import Profile from "@/pages/Profile";
 import Recruiter from "@/pages/Recruiter";
 import RecruiterSwipe from "@/pages/RecruiterSwipe";
 import Digest from "@/pages/Digest";
+import Notifications from "@/pages/Notifications";
 
 function Protected({ requireOnboarded = true, allowRoles }) {
   const { user, loading } = useAuth();
@@ -62,6 +63,7 @@ function App() {
                 <Route path="/swipe" element={<Swipe />} />
                 <Route path="/tracker" element={<Tracker />} />
                 <Route path="/digest" element={<Digest />} />
+                <Route path="/inbox" element={<Notifications />} />
               </Route>
 
               <Route element={<Protected requireOnboarded={false} allowRoles={["recruiter"]} />}>

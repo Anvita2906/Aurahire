@@ -30,6 +30,7 @@ export default function Nav() {
               <>
                 <TabLink to="/swipe" testId="nav-discover">Discover</TabLink>
                 <TabLink to="/digest" testId="nav-digest">Digest</TabLink>
+                <TabLink to="/inbox" testId="nav-inbox">Inbox</TabLink>
                 <TabLink to="/tracker" testId="nav-tracker">Tracker</TabLink>
                 <TabLink to="/profile" testId="nav-profile">Profile</TabLink>
               </>

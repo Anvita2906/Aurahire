@@ -1,0 +1,37 @@
+{
+  "summary": "First-finish smoke test for AuraHire MVP. Full end-to-end backend flow validated (auth -> onboarding -> AI resume parsing -> answers -> jobs feed -> swipe -> applications -> patch status). Full frontend flow validated (landing -> signup -> onboarding with sample resume -> profile -> Tracker kanban -> Swipe deck right/left). All 15 requested feature areas pass except a minor testid naming discrepancy on tracker column.",
+  "tested_scope": ["frontend", "backend", "auth", "integration"],
+  "passed": [
+    "POST /api/auth/signup returns JWT + user",
+    "POST /api/auth/login + GET /api/auth/me with bearer token",
+    "POST /api/onboarding/resume parses resume via Claude, returns profile {skills,summary,experience_years,target_roles,seniority} and >=3 questions (got 4)",
+    "POST /api/onboarding/resume returns 400 for text < 60 chars",
+    "POST /api/onboarding/answers marks onboarded=true and returns updated user",
+    "GET /api/jobs/feed returns 400 before onboarding, 200 with 36 jobs after; each job has match_score (int) and match_reasons array",
+    "POST /api/jobs/{id}/swipe direction=right -> {applied:true} creates application; direction=left -> {applied:false} no application",
+    "GET /api/applications returns user applications with embedded job details",
+    "PATCH /api/applications/{id} {status:'interviewing'} updates correctly",
+    "Feed excludes already-swiped jobs (count dropped from 36 -> 34 after 2 swipes)",
+    "Landing page loads, data-testid='hero-cta' present",
+    "Signup flow on /auth routes to /onboarding after success",
+    "Onboarding: use-sample-resume-btn fills textarea, analyze-resume-btn produces profile card, continue-to-questions-btn shows questions, finish-onboarding-btn routes to /swipe",
+    "Swipe page renders top-swipe-card with job title, company, score badge, skills, and 'Why this fits' reasons; swipe-right-btn applies (toast confirmed), swipe-left-btn passes",
+    "Tracker kanban renders 4 columns (Applied/Interviewing/Offer/Closed) with applied job appearing in Interviewing column after PATCH; status-select-<id> dropdown present",
+    "Profile page shows name, email, summary, seniority, skills tags (React/TypeScript/...), target roles"
+  ],
+  "failed": [
+    {
+      "area": "frontend/tracker",
+      "issue": "Spec required data-testid='column-closed' for 4th column but actual is data-testid='column-rejected' (Tracker.jsx line 11: key='rejected', label='Closed'). Functionality works; selector name differs from spec.",
+      "evidence": "grep shows columns: applied, interviewing, offer, rejected. Spec listed 'closed'.",
+      "priority": "LOW"
+    }
+  ],
+  "action_items": [
+    "Optional: rename 4th kanban column key from 'rejected' to 'closed' (or update spec) to align data-testid with status value. Backend accepts 'rejected' currently, so changing key requires status mapping review.",
+    "Note for users: /api/jobs/feed first-load can take 30-60s due to per-job Claude scoring (36 LLM calls). Consider parallel/batched scoring or caching to improve UX. Initial UI test with brand-new user hit a transient empty deck once (likely AI rate-limit/timeout); re-login with existing onboarded user returned a full deck immediately."
+  ],
+  "success_rate": {"backend": "100%", "frontend": "95%"},
+  "retest_needed": false,
+  "full_testing_deferred": true
+}

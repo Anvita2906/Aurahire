@@ -1,0 +1,84 @@
+{
+  "theme": "dark",
+  "archetype": "4 (Swiss & High-Contrast)",
+  "persona_tone": "Premium, elegant, neat, clean, and confident. Think Linear/Arc/Cron levels of polish. Not a generic job board.",
+  "typography": {
+    "fonts": {
+      "heading": "Outfit",
+      "body": "Manrope"
+    },
+    "rules": {
+      "h1": "text-5xl sm:text-6xl font-semibold tracking-tighter",
+      "h2": "text-3xl sm:text-4xl font-medium tracking-tight",
+      "h3": "text-xl sm:text-2xl font-medium tracking-tight",
+      "body": "text-base leading-relaxed text-zinc-400",
+      "labels": "text-xs font-bold uppercase tracking-[0.2em] text-zinc-500",
+      "import_instructions": "Add Google Fonts imports for Outfit and Manrope in the main CSS file."
+    }
+  },
+  "colors": {
+    "background": {
+      "base": "bg-zinc-950",
+      "elevated": "bg-zinc-900",
+      "highest": "bg-zinc-800"
+    },
+    "text": {
+      "primary": "text-zinc-50",
+      "secondary": "text-zinc-400",
+      "muted": "text-zinc-500"
+    },
+    "border": {
+      "default": "border-white/10",
+      "focus": "border-white/30"
+    },
+    "accent": {
+      "primary": "bg-white text-black",
+      "primary_hover": "bg-zinc-200 text-black",
+      "brand": "text-indigo-400 bg-indigo-500/10",
+      "swipe_right": "bg-emerald-500 text-white",
+      "swipe_left": "bg-rose-500 text-white"
+    }
+  },
+  "layout": {
+    "spacing_system": "Generous spacing. Use p-8, p-12, p-16 for sections. Cards should have internal padding of p-6 or p-8.",
+    "general_alignment": "Left-align dense text and cards. Center-align hero text.",
+    "dashboard_grid": "grid-cols-1 lg:grid-cols-4 gap-6 for the Job Tracker Kanban.",
+    "swipe_stack": "Center in viewport, max-w-md w-full aspect-[3/4]. Direct children must be absolute stacked to enable framer-motion drag."
+  },
+  "surfaces_and_micro_themes": {
+    "cards": "Flat background (bg-zinc-900), 1px subtle border (border-white/10), no shadow by default. On hover: shadow-[0_8px_32px_rgba(0,0,0,0.5)] and slight lift (-translate-y-1).",
+    "glass": "backdrop-blur-xl bg-zinc-950/60 border-b border-white/10 for sticky navs and top headers.",
+    "buttons": "Primary: pure white background with black text. Secondary: transparent with border-white/20 and hover:bg-white/10."
+  },
+  "motion_and_interactions": {
+    "swipe_cards": "Use framer-motion for drag logic (drag='x', dragConstraints). Animate rotation and opacity based on x offset. Include visual indicators like 'MATCH' or 'PASS' stamps that scale up based on drag direction.",
+    "hover_states": "All interactive elements must change state. Buttons should have a slight scale down (scale-95) on tap.",
+    "page_transitions": "Fade in with slight upward motion (translate-y-4 to 0) using framer-motion."
+  },
+  "components_strategy": {
+    "landing": "Custom HTML/Tailwind, Framer Motion for scroll reveals. High visual impact with abstract background and glass overlays.",
+    "onboarding": "Typeform-style flow: one-question-per-screen with huge text (text-3xl) and simple, distraction-free inputs. Use Shadcn inputs but remove default borders; use a clean bottom border or subtle elevated background.",
+    "kanban": "4 columns (Applied, Interview, Offer, Rejected). Dense, borderless cards with lightness-based elevation (bg-zinc-900 on bg-zinc-950). Strict grid hierarchy.",
+    "shadcn": "Customize heavily: remove default border-radius (or use rounded-xl), replace default border colors with border-white/10, ensure dark mode is enforced."
+  },
+  "media": {
+    "hero_background": {
+      "url": "https://images.pexels.com/photos/7505924/pexels-photo-7505924.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
+      "description": "Dark rippling water. Use as full-bleed background for landing page hero with a bg-black/60 overlay to ensure text contrast."
+    },
+    "candidate_avatar": {
+      "url": "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?crop=entropy&cs=srgb&fm=jpg&ixid=M3w3NDQ2MzR8MHwxfHNlYXJjaHwyfHxwcm9mZXNzaW9uYWwlMjBoZWFkc2hvdCUyMHBvcnRyYWl0fGVufDB8fHx8MTc4MjcyNzc2OHww&ixlib=rb-4.1.0&q=85",
+      "description": "Professional headshot for the candidate profile."
+    },
+    "company_logo_1": {
+      "url": "https://images.unsplash.com/photo-1746047420047-03fc7a9b9226?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NTYxODF8MHwxfHNlYXJjaHw0fHxzdGFydHVwJTIwY29tcGFueSUyMGxvZ298ZW58MHx8fHwxNzgyNzM1MzI1fDA&ixlib=rb-4.1.0&q=85",
+      "description": "Rivian logo for job card visual."
+    },
+    "company_logo_2": {
+      "url": "https://images.unsplash.com/photo-1551263640-1c007852f616?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NTYxODF8MHwxfHNlYXJjaHwxfHxzdGFydHVwJTIwY29tcGFueSUyMGxvZ298ZW58MHx8fHwxNzgyNzM1MzI1fDA&ixlib=rb-4.1.0&q=85",
+      "description": "App sign logo for job card visual."
+    }
+  },
+  "icons_library": "lucide-react",
+  "testing_attributes": "All interactive and key informational elements MUST include a data-testid attribute in kebab-case for automated testing."
+}

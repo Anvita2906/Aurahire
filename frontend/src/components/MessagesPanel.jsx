@@ -10,6 +10,7 @@ export default function MessagesPanel({ applicationId, currentUserId, onClose, t
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
   const endRef = useRef();
+  const wsRef = useRef(null);
 
   const load = async () => {
     try {
@@ -23,9 +24,28 @@ export default function MessagesPanel({ applicationId, currentUserId, onClose, t
   };
 
   useEffect(() => {
-    load();
-    const t = setInterval(load, 5000);
-    return () => clearInterval(t);
+    let ws;
+    let mounted = true;
+    const token = localStorage.getItem("ah_token");
+    const httpBase = process.env.REACT_APP_BACKEND_URL || "";
+    const wsBase = httpBase.replace(/^http/, "ws");
+
+    // initial load via REST
+    api.get(`/applications/${applicationId}/messages`)
+      .then(({ data }) => { if (mounted) setMessages(data); })
+      .finally(() => mounted && setLoading(false));
+
+    // open WS for live updates
+    try {
+      ws = new WebSocket(`${wsBase}/api/ws/messages/${applicationId}?token=${token}`);
+      ws.onmessage = (e) => {
+        const msg = JSON.parse(e.data);
+        setMessages((prev) => prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]);
+      };
+      wsRef.current = ws;
+    } catch { /* ignore */ }
+
+    return () => { mounted = false; ws && ws.close(); };
   }, [applicationId]);
 
   useEffect(() => {
@@ -37,9 +57,14 @@ export default function MessagesPanel({ applicationId, currentUserId, onClose, t
     if (!text) return;
     setSending(true);
     try {
-      const { data } = await api.post(`/applications/${applicationId}/messages`, { text });
-      setMessages([...messages, data]);
-      setDraft("");
+      if (wsRef.current && wsRef.current.readyState === 1) {
+        wsRef.current.send(JSON.stringify({ text }));
+        setDraft("");
+      } else {
+        const { data } = await api.post(`/applications/${applicationId}/messages`, { text });
+        setMessages((p) => [...p, data]);
+        setDraft("");
+      }
     } catch {
       toast.error("Send failed");
     } finally {

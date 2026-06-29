@@ -84,8 +84,15 @@ export default function Recruiter() {
                   <span>·</span>
                   <span>{j.experience_level}</span>
                 </div>
-                <div className="flex items-center gap-1.5 text-xs text-zinc-300">
+                <div className="flex items-center gap-1.5 text-xs text-zinc-300 mb-2">
                   <Users className="h-3 w-3" /> View candidates →
+                </div>
+                <div
+                  data-testid={`swipe-candidates-${j.id}`}
+                  onClick={(e) => { e.stopPropagation(); window.location.href = `/recruiter/jobs/${j.id}/swipe`; }}
+                  className="inline-flex items-center gap-1.5 text-xs text-emerald-400 hover:text-emerald-300"
+                >
+                  <Sparkles className="h-3 w-3" /> Swipe candidates →
                 </div>
               </motion.button>
             ))}

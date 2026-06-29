@@ -929,11 +929,9 @@ Here are your highest-fit roles right now — ranked by AI against your profile.
 
 @api.post("/profile/send-digest")
 async def send_digest(user=Depends(current_user)):
-    if not RESEND_API_KEY:
-        raise HTTPException(status_code=500, detail="Email not configured")
+    # Build same top-5 payload; deliver via Resend if configured, else just return JSON.
     if not user.get("onboarded"):
         raise HTTPException(status_code=400, detail="Finish onboarding first")
-    # top 5 jobs (unswipped, scored)
     swiped = await db.swipes.find({"user_id": user["id"]}, {"job_id": 1, "_id": 0}).to_list(2000)
     swiped_ids = {s["job_id"] for s in swiped}
     all_jobs = await db.jobs.find({}, {"_id": 0}).to_list(500)
@@ -942,23 +940,131 @@ async def send_digest(user=Depends(current_user)):
     fresh = [j for j in all_jobs if j["id"] not in swiped_ids]
     for j in fresh:
         j["match_score"] = (scores.get(j["id"]) or {}).get("score") or 0
+        j["match_reasons"] = (scores.get(j["id"]) or {}).get("reasons") or []
     fresh.sort(key=lambda x: x["match_score"], reverse=True)
     top = fresh[:5]
     if not top:
         raise HTTPException(status_code=400, detail="No matches to send yet")
 
-    params = {
-        "from": SENDER_EMAIL,
-        "to": [user["email"]],
-        "subject": f"Your top {len(top)} AuraHire matches",
-        "html": _digest_html(user["name"], top),
+    sent = False
+    if RESEND_API_KEY:
+        params = {
+            "from": SENDER_EMAIL, "to": [user["email"]],
+            "subject": f"Your top {len(top)} AuraHire matches",
+            "html": _digest_html(user["name"], top),
+        }
+        try:
+            await asyncio.to_thread(resend.Emails.send, params)
+            sent = True
+        except Exception:
+            sent = False
+    return {"sent": sent, "count": len(top), "jobs": [_to_job(j, scores.get(j["id"])).model_dump() for j in top]}
+
+
+@api.get("/digest")
+async def in_app_digest(user=Depends(current_user)):
+    """In-app version of the digest. Returns top 5 matches for the candidate."""
+    if not user.get("onboarded"):
+        raise HTTPException(status_code=400, detail="Finish onboarding first")
+    swiped = await db.swipes.find({"user_id": user["id"]}, {"job_id": 1, "_id": 0}).to_list(2000)
+    swiped_ids = {s["job_id"] for s in swiped}
+    all_jobs = await db.jobs.find({}, {"_id": 0}).to_list(500)
+    cache = await db.job_scores.find_one({"user_id": user["id"]}) or {}
+    scores = cache.get("scores", {})
+    fresh = [j for j in all_jobs if j["id"] not in swiped_ids]
+    fresh.sort(key=lambda x: (scores.get(x["id"]) or {}).get("score") or 0, reverse=True)
+    top = fresh[:5]
+    return {"jobs": [_to_job(j, scores.get(j["id"])).model_dump() for j in top]}
+
+
+# --- Recruiter: swipe through candidates ---
+@api.get("/recruiter/jobs/{job_id}/candidate-feed")
+async def recruiter_candidate_feed(job_id: str, user=Depends(require_recruiter)):
+    job = await db.jobs.find_one({"id": job_id, "posted_by": user["id"]}, {"_id": 0})
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    seen = await db.recruiter_swipes.find({"recruiter_id": user["id"], "job_id": job_id}, {"candidate_id": 1, "_id": 0}).to_list(2000)
+    seen_ids = {s["candidate_id"] for s in seen}
+    candidates = await db.users.find(
+        {"role": "candidate", "onboarded": True, "id": {"$nin": list(seen_ids)}},
+        {"_id": 0, "password_hash": 0, "resume_text": 0},
+    ).to_list(200)
+    # rank candidates by skill overlap with job
+    job_skills = set(s.lower() for s in job.get("skills", []))
+    def overlap(c):
+        cs = set(s.lower() for s in (c.get("profile", {}).get("skills") or []))
+        return len(cs & job_skills)
+    candidates.sort(key=overlap, reverse=True)
+    return {
+        "job": _to_job(job).model_dump(),
+        "candidates": [{
+            "id": c["id"], "name": c["name"], "email": c["email"],
+            "profile": c.get("profile", {}),
+            "skill_overlap": overlap(c),
+        } for c in candidates[:40]]
     }
+
+
+@api.post("/recruiter/jobs/{job_id}/candidates/{candidate_id}/swipe")
+async def recruiter_swipe(job_id: str, candidate_id: str, req: SwipeReq, user=Depends(require_recruiter)):
+    job = await db.jobs.find_one({"id": job_id, "posted_by": user["id"]}, {"_id": 0})
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    await db.recruiter_swipes.insert_one({
+        "recruiter_id": user["id"], "job_id": job_id, "candidate_id": candidate_id,
+        "direction": req.direction,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    })
+    return {"ok": True, "interested": req.direction == "right"}
+
+
+# --- WebSocket messages ---
+from fastapi import WebSocket, WebSocketDisconnect
+from collections import defaultdict
+ws_rooms: dict = defaultdict(set)
+
+
+@app.websocket("/api/ws/messages/{app_id}")
+async def ws_messages(websocket: WebSocket, app_id: str, token: str = ""):
     try:
-        result = await asyncio.to_thread(resend.Emails.send, params)
-    except Exception as e:
-        logger.exception("resend failed")
-        raise HTTPException(status_code=500, detail=f"Email send failed: {e}")
-    return {"sent_to": user["email"], "count": len(top), "email_id": result.get("id") if isinstance(result, dict) else None}
+        payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALG])
+        user_id = payload.get("sub")
+    except JWTError:
+        await websocket.close(code=4401)
+        return
+    user = await db.users.find_one({"id": user_id})
+    a = await db.applications.find_one({"id": app_id}, {"_id": 0})
+    if not user or not a or not await _can_access_application(user, a):
+        await websocket.close(code=4403)
+        return
+    await websocket.accept()
+    ws_rooms[app_id].add(websocket)
+    try:
+        while True:
+            data = await websocket.receive_json()
+            text = (data.get("text") or "").strip()
+            if not text:
+                continue
+            msg = {
+                "id": str(uuid.uuid4()), "application_id": app_id,
+                "sender_id": user["id"], "sender_role": user.get("role", "candidate"),
+                "sender_name": user["name"], "text": text,
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            }
+            await db.messages.insert_one(msg)
+            # broadcast
+            dead = []
+            for ws in ws_rooms[app_id]:
+                try:
+                    await ws.send_json(msg)
+                except Exception:
+                    dead.append(ws)
+            for d in dead:
+                ws_rooms[app_id].discard(d)
+    except WebSocketDisconnect:
+        pass
+    finally:
+        ws_rooms[app_id].discard(websocket)
 
 
 # --- Periodic re-sync ---

@@ -10,6 +10,8 @@ import Swipe from "@/pages/Swipe";
 import Tracker from "@/pages/Tracker";
 import Profile from "@/pages/Profile";
 import Recruiter from "@/pages/Recruiter";
+import RecruiterSwipe from "@/pages/RecruiterSwipe";
+import Digest from "@/pages/Digest";
 
 function Protected({ requireOnboarded = true, allowRoles }) {
   const { user, loading } = useAuth();
@@ -59,10 +61,12 @@ function App() {
               <Route element={<Protected allowRoles={["candidate"]} />}>
                 <Route path="/swipe" element={<Swipe />} />
                 <Route path="/tracker" element={<Tracker />} />
+                <Route path="/digest" element={<Digest />} />
               </Route>
 
               <Route element={<Protected requireOnboarded={false} allowRoles={["recruiter"]} />}>
                 <Route path="/recruiter" element={<Recruiter />} />
+                <Route path="/recruiter/jobs/:jobId/swipe" element={<RecruiterSwipe />} />
               </Route>
 
               <Route element={<Protected requireOnboarded={false} />}>

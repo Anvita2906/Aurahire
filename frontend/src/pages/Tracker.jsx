@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { motion } from "framer-motion";
 import api from "@/lib/api";
 import { toast } from "sonner";
-import { Loader2, MapPin, DollarSign } from "lucide-react";
+import { Loader2, MapPin, DollarSign, StickyNote } from "lucide-react";
 
 const COLUMNS = [
   { key: "applied", label: "Applied", hint: "Awaiting reply" },
@@ -38,6 +38,15 @@ export default function Tracker() {
     } catch {
       setApps(prev);
       toast.error("Update failed");
+    }
+  };
+
+  const updateNotes = async (id, notes) => {
+    setApps(apps.map((a) => (a.id === id ? { ...a, notes } : a)));
+    try {
+      await api.patch(`/applications/${id}`, { notes });
+    } catch {
+      toast.error("Could not save notes");
     }
   };
 
@@ -84,7 +93,8 @@ export default function Tracker() {
                     <ApplicationCard
                       key={a.id}
                       application={a}
-                      onChange={(s) => updateStatus(a.id, s)}
+                      onStatus={(s) => updateStatus(a.id, s)}
+                      onNotes={(n) => updateNotes(a.id, n)}
                     />
                   ))}
                   {list.length === 0 && (
@@ -102,14 +112,20 @@ export default function Tracker() {
   );
 }
 
-function ApplicationCard({ application, onChange }) {
+function ApplicationCard({ application, onStatus, onNotes }) {
   const j = application.job;
+  const [showNotes, setShowNotes] = useState(false);
+  const [draft, setDraft] = useState(application.notes || "");
   if (!j) return null;
+  const save = () => {
+    if (draft !== application.notes) onNotes(draft);
+    setShowNotes(false);
+  };
   return (
     <motion.div
       layout
       data-testid={`app-card-${application.id}`}
-      className="bg-zinc-900 border border-white/10 rounded-xl p-4 hover:border-white/30 hover:-translate-y-0.5 transition-all"
+      className="bg-zinc-900 border border-white/10 rounded-xl p-4 hover:border-white/30 transition-all"
     >
       <div className="text-[11px] uppercase tracking-[0.18em] text-zinc-500 font-bold mb-1.5">
         {j.company}
@@ -118,25 +134,60 @@ function ApplicationCard({ application, onChange }) {
         {j.title}
       </div>
       <div className="space-y-1 text-xs text-zinc-500 mb-3">
-        <div className="flex items-center gap-1.5">
-          <MapPin className="h-3 w-3" /> {j.location}
-        </div>
-        <div className="flex items-center gap-1.5">
-          <DollarSign className="h-3 w-3" /> {j.salary_range}
-        </div>
+        <div className="flex items-center gap-1.5"><MapPin className="h-3 w-3" /> {j.location}</div>
+        {j.salary_range && (
+          <div className="flex items-center gap-1.5"><DollarSign className="h-3 w-3" /> {j.salary_range}</div>
+        )}
       </div>
       <select
         data-testid={`status-select-${application.id}`}
         value={application.status}
-        onChange={(e) => onChange(e.target.value)}
-        className="w-full bg-zinc-950 border border-white/10 rounded-lg px-2.5 py-1.5 text-xs text-zinc-300 outline-none focus:border-white/30 transition-colors"
+        onChange={(e) => onStatus(e.target.value)}
+        className="w-full bg-zinc-950 border border-white/10 rounded-lg px-2.5 py-1.5 text-xs text-zinc-300 outline-none focus:border-white/30 transition-colors mb-2"
       >
         {COLUMNS.map((c) => (
-          <option key={c.key} value={c.key}>
-            {c.label}
-          </option>
+          <option key={c.key} value={c.key}>{c.label}</option>
         ))}
       </select>
+
+      {!showNotes ? (
+        <button
+          data-testid={`open-notes-${application.id}`}
+          onClick={() => setShowNotes(true)}
+          className="w-full flex items-center gap-1.5 text-xs text-zinc-400 hover:text-white px-2 py-1.5 rounded-lg border border-white/10 hover:border-white/30 transition-colors"
+        >
+          <StickyNote className="h-3 w-3" />
+          {application.notes ? "Edit note" : "Add note"}
+        </button>
+      ) : (
+        <div className="space-y-2">
+          <textarea
+            data-testid={`notes-input-${application.id}`}
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            rows={3}
+            autoFocus
+            placeholder="e.g. recruiter screen on Tue, asked about salary range"
+            className="w-full bg-zinc-950 border border-white/10 focus:border-white/30 rounded-lg p-2 text-xs text-white placeholder:text-zinc-600 outline-none"
+          />
+          <div className="flex gap-2">
+            <button
+              data-testid={`save-notes-${application.id}`}
+              onClick={save}
+              className="text-xs bg-white text-zinc-900 px-3 py-1 rounded-md hover:bg-zinc-200"
+            >Save</button>
+            <button
+              onClick={() => { setDraft(application.notes || ""); setShowNotes(false); }}
+              className="text-xs text-zinc-400 hover:text-white px-2"
+            >Cancel</button>
+          </div>
+        </div>
+      )}
+      {application.notes && !showNotes && (
+        <p className="text-xs text-zinc-400 mt-2 italic leading-relaxed line-clamp-3">
+          {application.notes}
+        </p>
+      )}
     </motion.div>
   );
 }

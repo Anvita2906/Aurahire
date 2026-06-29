@@ -9,11 +9,15 @@ import Onboarding from "@/pages/Onboarding";
 import Swipe from "@/pages/Swipe";
 import Tracker from "@/pages/Tracker";
 import Profile from "@/pages/Profile";
+import Recruiter from "@/pages/Recruiter";
 
-function Protected({ requireOnboarded = true }) {
+function Protected({ requireOnboarded = true, allowRoles }) {
   const { user, loading } = useAuth();
   if (loading) return null;
   if (!user) return <Navigate to="/auth" replace />;
+  if (allowRoles && !allowRoles.includes(user.role || "candidate")) {
+    return <Navigate to={user.role === "recruiter" ? "/recruiter" : "/swipe"} replace />;
+  }
   if (requireOnboarded && !user.onboarded) return <Navigate to="/onboarding" replace />;
   return <Outlet />;
 }
@@ -48,13 +52,20 @@ function App() {
               <Route path="/" element={<Landing />} />
               <Route path="/auth" element={<Auth />} />
 
-              <Route element={<Protected requireOnboarded={false} />}>
+              <Route element={<Protected requireOnboarded={false} allowRoles={["candidate"]} />}>
                 <Route path="/onboarding" element={<Onboarding />} />
               </Route>
 
-              <Route element={<Protected />}>
+              <Route element={<Protected allowRoles={["candidate"]} />}>
                 <Route path="/swipe" element={<Swipe />} />
                 <Route path="/tracker" element={<Tracker />} />
+              </Route>
+
+              <Route element={<Protected requireOnboarded={false} allowRoles={["recruiter"]} />}>
+                <Route path="/recruiter" element={<Recruiter />} />
+              </Route>
+
+              <Route element={<Protected requireOnboarded={false} />}>
                 <Route path="/profile" element={<Profile />} />
               </Route>
 

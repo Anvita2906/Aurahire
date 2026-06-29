@@ -9,6 +9,7 @@ export default function Landing() {
 
   const cta = () => {
     if (!user) nav("/auth");
+    else if (user.role === "recruiter") nav("/recruiter");
     else if (!user.onboarded) nav("/onboarding");
     else nav("/swipe");
   };

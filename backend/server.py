@@ -3,17 +3,20 @@ import os
 import io
 import json
 import uuid
+import asyncio
 import logging
+import re
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
 from typing import List, Optional, Annotated, Literal
 
-from fastapi import FastAPI, APIRouter, HTTPException, Depends, UploadFile, File, Form, status
+import httpx
+from fastapi import FastAPI, APIRouter, HTTPException, Depends, UploadFile, File, Form, BackgroundTasks
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
-from pydantic import BaseModel, Field, EmailStr, BeforeValidator, ConfigDict
+from pydantic import BaseModel, EmailStr, BeforeValidator
 from bson import ObjectId
 from passlib.context import CryptContext
 from jose import jwt, JWTError
@@ -66,15 +69,20 @@ class UserPublic(BaseModel):
     id: str
     name: str
     email: EmailStr
+    role: Literal["candidate", "recruiter"] = "candidate"
+    company_name: str = ""
     onboarded: bool = False
     has_resume: bool = False
     profile: UserProfile = UserProfile()
+    scoring_status: str = "idle"
 
 
 class SignupReq(BaseModel):
     name: str
     email: EmailStr
     password: str
+    role: Literal["candidate", "recruiter"] = "candidate"
+    company_name: Optional[str] = ""
 
 
 class LoginReq(BaseModel):
@@ -107,6 +115,8 @@ class Job(BaseModel):
     experience_level: str
     skills: List[str]
     description: str
+    apply_url: Optional[str] = ""
+    source: Optional[str] = "seed"
     match_score: Optional[int] = None
     match_reasons: Optional[List[str]] = None
 
@@ -127,8 +137,28 @@ class Application(BaseModel):
 
 
 class ApplicationStatusUpdate(BaseModel):
-    status: Literal["applied", "interviewing", "offer", "rejected"]
+    status: Optional[Literal["applied", "interviewing", "offer", "rejected"]] = None
     notes: Optional[str] = None
+
+
+class ProfileEditReq(BaseModel):
+    summary: Optional[str] = None
+    skills: Optional[List[str]] = None
+    experience_years: Optional[float] = None
+    target_roles: Optional[List[str]] = None
+    seniority: Optional[str] = None
+    preferred_locations: Optional[List[str]] = None
+
+
+class NewJobReq(BaseModel):
+    title: str
+    company: str
+    location: str
+    type: str = "Full-time"
+    salary_range: str = ""
+    experience_level: str = "Mid"
+    skills: List[str] = []
+    description: str
 
 
 # --- Auth utils ---
@@ -159,9 +189,12 @@ def to_user_public(u: dict) -> UserPublic:
         id=u["id"],
         name=u["name"],
         email=u["email"],
+        role=u.get("role", "candidate"),
+        company_name=u.get("company_name", "") or "",
         onboarded=u.get("onboarded", False),
         has_resume=bool(u.get("resume_text")),
         profile=UserProfile(**u.get("profile", {})),
+        scoring_status=u.get("scoring_status", "idle"),
     )
 
 
@@ -251,7 +284,7 @@ desired growth direction, comp/location preferences. Keep each question under 20
 
 
 async def score_jobs_for_candidate(profile: dict, qualifying_answers: List[dict], jobs: List[dict]) -> dict:
-    """Returns {job_id: {"score": int, "reasons": [..]}}"""
+    """Returns {job_id: {"score": int, "reasons": [..]}} - scores up to ~10 jobs per call."""
     system = (
         "You are a senior matchmaker between candidates and jobs. Score each job 0–100 for fit "
         "based on the candidate's profile and answers. Return ONLY valid JSON."
@@ -297,6 +330,162 @@ Reasons should be concrete (e.g. "5 yrs React matches stack", "Remote fits your 
             for m in data.get("matches", [])}
 
 
+async def background_score_user(user_id: str):
+    """Score all unswipped jobs for a user in parallel batches, write to job_scores cache."""
+    try:
+        user = await db.users.find_one({"id": user_id})
+        if not user:
+            return
+        all_jobs = await db.jobs.find({}, {"_id": 0}).to_list(500)
+        swiped = await db.swipes.find({"user_id": user_id}, {"job_id": 1, "_id": 0}).to_list(2000)
+        swiped_ids = {s["job_id"] for s in swiped}
+        fresh = [j for j in all_jobs if j["id"] not in swiped_ids]
+        if not fresh:
+            await db.users.update_one({"id": user_id}, {"$set": {"scoring_status": "ready"}})
+            return
+
+        BATCH = 8
+        batches = [fresh[i:i + BATCH] for i in range(0, len(fresh), BATCH)]
+        profile = user.get("profile", {})
+        answers = user.get("qualifying_answers", [])
+
+        async def score_batch(batch):
+            try:
+                return await score_jobs_for_candidate(profile, answers, batch)
+            except Exception:
+                logger.exception("batch score failed")
+                return {j["id"]: {"score": 60, "reasons": ["Default match"]} for j in batch}
+
+        results = await asyncio.gather(*[score_batch(b) for b in batches])
+        merged = {}
+        for r in results:
+            merged.update(r)
+        await db.job_scores.update_one(
+            {"user_id": user_id},
+            {"$set": {"scores": merged}},
+            upsert=True,
+        )
+        await db.users.update_one({"id": user_id}, {"$set": {"scoring_status": "ready"}})
+        logger.info(f"Scored {len(merged)} jobs for user {user_id}")
+    except Exception:
+        logger.exception("background scoring failed")
+        await db.users.update_one({"id": user_id}, {"$set": {"scoring_status": "ready"}})
+
+
+# --- Real job ingestion (Greenhouse + Remotive) ---
+GREENHOUSE_COMPANIES = [
+    ("airbnb", "Airbnb"), ("stripe", "Stripe"), ("notion", "Notion"),
+    ("figma", "Figma"), ("vercel", "Vercel"), ("ramp", "Ramp"),
+    ("doordash", "Doordash"), ("anthropic", "Anthropic"),
+]
+
+
+def _clean_html(html: str) -> str:
+    if not html:
+        return ""
+    text = re.sub(r"<[^>]+>", " ", html)
+    text = re.sub(r"\s+", " ", text)
+    return text.strip()
+
+
+def _infer_skills(text: str) -> List[str]:
+    keywords = ["Python", "TypeScript", "JavaScript", "React", "Next.js", "Node.js", "Go",
+                "Rust", "Java", "Kotlin", "Swift", "AWS", "Kubernetes", "Docker", "GraphQL",
+                "PostgreSQL", "SQL", "Figma", "Product strategy", "Growth", "SEO", "Sales",
+                "Customer success", "Data", "ML", "LLM", "PyTorch", "Spark", "Airflow"]
+    text_l = text.lower()
+    return [k for k in keywords if k.lower() in text_l][:8]
+
+
+def _infer_seniority(title: str) -> str:
+    t = title.lower()
+    if "intern" in t:
+        return "Intern"
+    if any(w in t for w in ["junior", "associate", "graduate", "entry"]):
+        return "Junior"
+    if any(w in t for w in ["senior", "sr.", "staff", "principal", "lead", "head"]):
+        return "Senior"
+    return "Mid"
+
+
+async def fetch_greenhouse() -> List[dict]:
+    out = []
+    async with httpx.AsyncClient(timeout=15) as c:
+        for slug, name in GREENHOUSE_COMPANIES:
+            try:
+                r = await c.get(f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs?content=true")
+                if r.status_code != 200:
+                    continue
+                for j in r.json().get("jobs", [])[:6]:
+                    desc = _clean_html(j.get("content", ""))[:1200]
+                    if not desc:
+                        continue
+                    location = j.get("location", {}).get("name", "Remote")
+                    out.append({
+                        "source": "greenhouse",
+                        "source_id": str(j.get("id")),
+                        "title": j.get("title", "Role"),
+                        "company": name,
+                        "location": location,
+                        "type": "Full-time",
+                        "salary_range": "Competitive",
+                        "experience_level": _infer_seniority(j.get("title", "")),
+                        "skills": _infer_skills(desc + " " + j.get("title", "")),
+                        "description": desc,
+                        "apply_url": j.get("absolute_url", ""),
+                    })
+            except Exception:
+                logger.exception(f"greenhouse {slug} failed")
+    return out
+
+
+async def fetch_remotive() -> List[dict]:
+    out = []
+    async with httpx.AsyncClient(timeout=15) as c:
+        try:
+            r = await c.get("https://remotive.com/api/remote-jobs?limit=40")
+            if r.status_code == 200:
+                for j in r.json().get("jobs", [])[:40]:
+                    desc = _clean_html(j.get("description", ""))[:1200]
+                    out.append({
+                        "source": "remotive",
+                        "source_id": str(j.get("id")),
+                        "title": j.get("title", "Role"),
+                        "company": j.get("company_name", "Remote Co"),
+                        "location": j.get("candidate_required_location", "Remote"),
+                        "type": j.get("job_type", "Full-time").replace("_", " ").title(),
+                        "salary_range": j.get("salary") or "Competitive",
+                        "experience_level": _infer_seniority(j.get("title", "")),
+                        "skills": _infer_skills(desc + " " + j.get("title", "")),
+                        "description": desc,
+                        "apply_url": j.get("url", ""),
+                    })
+        except Exception:
+            logger.exception("remotive failed")
+    return out
+
+
+async def sync_real_jobs():
+    """Pull real jobs from Greenhouse + Remotive. Upserts by (source, source_id)."""
+    real_jobs = []
+    gh, rm = await asyncio.gather(fetch_greenhouse(), fetch_remotive())
+    real_jobs.extend(gh)
+    real_jobs.extend(rm)
+    inserted = 0
+    for j in real_jobs:
+        existing = await db.jobs.find_one({"source": j["source"], "source_id": j["source_id"]})
+        if existing:
+            continue
+        await db.jobs.insert_one({
+            "id": str(uuid.uuid4()),
+            **j,
+            "posted_at": datetime.now(timezone.utc).isoformat(),
+        })
+        inserted += 1
+    logger.info(f"Real-jobs sync: {inserted} new jobs (greenhouse={len(gh)}, remotive={len(rm)})")
+    return inserted
+
+
 # --- App ---
 app = FastAPI(title="AuraHire API")
 api = APIRouter(prefix="/api")
@@ -319,11 +508,14 @@ async def signup(req: SignupReq):
         "name": req.name.strip(),
         "email": req.email.lower(),
         "password_hash": pwd_ctx.hash(req.password),
-        "onboarded": False,
+        "role": req.role,
+        "company_name": (req.company_name or "").strip(),
+        "onboarded": req.role == "recruiter",  # recruiters skip candidate onboarding
         "resume_text": "",
         "profile": UserProfile().model_dump(),
         "qualifying_questions": [],
         "qualifying_answers": [],
+        "scoring_status": "idle",
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
     await db.users.insert_one(doc)
@@ -393,24 +585,63 @@ async def upload_resume(
 
 
 @api.post("/onboarding/answers", response_model=UserPublic)
-async def submit_answers(req: AnswerSubmission, user=Depends(current_user)):
+async def submit_answers(req: AnswerSubmission, bg: BackgroundTasks, user=Depends(current_user)):
     await db.users.update_one(
         {"id": user["id"]},
         {"$set": {
             "qualifying_answers": req.answers,
             "onboarded": True,
+            "scoring_status": "running",
         }},
     )
+    # Reset cached scores so we recompute with the new answers
+    await db.job_scores.update_one(
+        {"user_id": user["id"]},
+        {"$set": {"scores": {}}},
+        upsert=True,
+    )
+    # Background-score the deck so the feed is ready when the user hits /swipe
+    bg.add_task(background_score_user, user["id"])
     user["qualifying_answers"] = req.answers
     user["onboarded"] = True
+    user["scoring_status"] = "running"
     return to_user_public(user)
 
 
+@api.put("/profile", response_model=UserPublic)
+async def edit_profile(req: ProfileEditReq, user=Depends(current_user)):
+    profile = dict(user.get("profile", {}))
+    changes = req.model_dump(exclude_none=True)
+    profile.update(changes)
+    await db.users.update_one(
+        {"id": user["id"]},
+        {"$set": {"profile": profile}},
+    )
+    # Invalidate cached scores so future feed calls re-score with new profile
+    await db.job_scores.delete_one({"user_id": user["id"]})
+    user["profile"] = profile
+    return to_user_public(user)
+
+
+def _to_job(j: dict, score: Optional[dict] = None) -> Job:
+    return Job(
+        id=j["id"], title=j["title"], company=j["company"], location=j["location"],
+        type=j["type"], salary_range=j.get("salary_range", ""),
+        experience_level=j.get("experience_level", "Mid"),
+        skills=j.get("skills", []), description=j.get("description", ""),
+        apply_url=j.get("apply_url", ""), source=j.get("source", "seed"),
+        match_score=(score or {}).get("score"),
+        match_reasons=(score or {}).get("reasons", []),
+    )
+
+
 # --- Jobs ---
-@api.get("/jobs/feed", response_model=List[Job])
+@api.get("/jobs/feed")
 async def jobs_feed(user=Depends(current_user)):
     if not user.get("onboarded"):
         raise HTTPException(status_code=400, detail="Complete onboarding first")
+    if user.get("role") == "recruiter":
+        raise HTTPException(status_code=400, detail="Job feed is for candidates")
 
     # Jobs the user has already swiped on
     swiped = await db.swipes.find({"user_id": user["id"]}, {"job_id": 1, "_id": 0}).to_list(2000)
@@ -419,43 +650,22 @@ async def jobs_feed(user=Depends(current_user)):
     all_jobs = await db.jobs.find({}, {"_id": 0}).to_list(500)
     fresh = [j for j in all_jobs if j["id"] not in swiped_ids]
 
-    if not fresh:
-        return []
-
-    # Look up cached scores for this user
     cache = await db.job_scores.find_one({"user_id": user["id"]})
     cached = (cache or {}).get("scores", {})
-    missing = [j for j in fresh if j["id"] not in cached]
+    status = user.get("scoring_status", "idle")
+    total = len(fresh)
+    scored = sum(1 for j in fresh if j["id"] in cached)
 
-    if missing:
-        try:
-            new_scores = await score_jobs_for_candidate(
-                user.get("profile", {}),
-                user.get("qualifying_answers", []),
-                missing,
-            )
-            cached.update(new_scores)
-            await db.job_scores.update_one(
-                {"user_id": user["id"]},
-                {"$set": {"scores": cached}},
-                upsert=True,
-            )
-        except Exception:
-            logger.exception("Scoring failed")
-            for j in missing:
-                cached[j["id"]] = {"score": 60, "reasons": ["Default match"]}
+    # If still scoring and we have fewer than half scored, signal not-ready
+    if status == "running" and scored < max(1, total // 2):
+        return {"ready": False, "progress": scored, "total": total, "jobs": []}
 
     enriched = []
     for j in fresh:
-        s = cached.get(j["id"], {"score": 60, "reasons": []})
-        enriched.append(Job(
-            id=j["id"], title=j["title"], company=j["company"], location=j["location"],
-            type=j["type"], salary_range=j["salary_range"], experience_level=j["experience_level"],
-            skills=j["skills"], description=j["description"],
-            match_score=s["score"], match_reasons=s.get("reasons", []),
-        ))
-    enriched.sort(key=lambda x: x.match_score or 0, reverse=True)
-    return enriched
+        s = cached.get(j["id"])
+        enriched.append(_to_job(j, s).model_dump())
+    enriched.sort(key=lambda x: x.get("match_score") or 0, reverse=True)
+    return {"ready": True, "progress": scored, "total": total, "jobs": enriched}
 
 
 @api.post("/jobs/{job_id}/swipe")
@@ -501,13 +711,9 @@ async def list_applications(user=Depends(current_user)):
     out = []
     for a in apps:
         j = jobs_map.get(a["job_id"])
-        job_obj = Job(
-            id=j["id"], title=j["title"], company=j["company"], location=j["location"],
-            type=j["type"], salary_range=j["salary_range"], experience_level=j["experience_level"],
-            skills=j["skills"], description=j["description"],
-        ) if j else None
         out.append(Application(
-            id=a["id"], user_id=a["user_id"], job_id=a["job_id"], job=job_obj,
+            id=a["id"], user_id=a["user_id"], job_id=a["job_id"],
+            job=_to_job(j) if j else None,
             status=a["status"], notes=a.get("notes", ""),
             created_at=a["created_at"], updated_at=a["updated_at"],
         ))
@@ -519,22 +725,84 @@ async def update_application(app_id: str, req: ApplicationStatusUpdate, user=Dep
     a = await db.applications.find_one({"id": app_id, "user_id": user["id"]}, {"_id": 0})
     if not a:
         raise HTTPException(status_code=404, detail="Application not found")
-    upd = {"status": req.status, "updated_at": datetime.now(timezone.utc).isoformat()}
+    upd = {"updated_at": datetime.now(timezone.utc).isoformat()}
+    if req.status is not None:
+        upd["status"] = req.status
     if req.notes is not None:
         upd["notes"] = req.notes
     await db.applications.update_one({"id": app_id}, {"$set": upd})
     a.update(upd)
     j = await db.jobs.find_one({"id": a["job_id"]}, {"_id": 0})
-    job_obj = Job(
-        id=j["id"], title=j["title"], company=j["company"], location=j["location"],
-        type=j["type"], salary_range=j["salary_range"], experience_level=j["experience_level"],
-        skills=j["skills"], description=j["description"],
-    ) if j else None
     return Application(
-        id=a["id"], user_id=a["user_id"], job_id=a["job_id"], job=job_obj,
+        id=a["id"], user_id=a["user_id"], job_id=a["job_id"],
+        job=_to_job(j) if j else None,
         status=a["status"], notes=a.get("notes", ""),
         created_at=a["created_at"], updated_at=a["updated_at"],
     )
+
+
+# --- Recruiter ---
+def require_recruiter(user=Depends(current_user)):
+    if user.get("role") != "recruiter":
+        raise HTTPException(status_code=403, detail="Recruiter access only")
+    return user
+
+
+@api.post("/recruiter/jobs", response_model=Job)
+async def post_job(req: NewJobReq, user=Depends(require_recruiter)):
+    job = {
+        "id": str(uuid.uuid4()),
+        "title": req.title.strip(),
+        "company": req.company.strip() or user.get("company_name") or "Your Company",
+        "location": req.location.strip(),
+        "type": req.type,
+        "salary_range": req.salary_range,
+        "experience_level": req.experience_level,
+        "skills": req.skills,
+        "description": req.description.strip(),
+        "apply_url": "",
+        "source": "recruiter",
+        "posted_by": user["id"],
+        "posted_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.jobs.insert_one(job)
+    return _to_job(job)
+
+
+@api.get("/recruiter/jobs", response_model=List[Job])
+async def list_my_jobs(user=Depends(require_recruiter)):
+    jobs = await db.jobs.find({"posted_by": user["id"]}, {"_id": 0}).sort("posted_at", -1).to_list(200)
+    return [_to_job(j) for j in jobs]
+
+
+@api.get("/recruiter/jobs/{job_id}/candidates")
+async def list_candidates_for_job(job_id: str, user=Depends(require_recruiter)):
+    job = await db.jobs.find_one({"id": job_id, "posted_by": user["id"]}, {"_id": 0})
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    apps = await db.applications.find({"job_id": job_id}, {"_id": 0}).sort("created_at", -1).to_list(200)
+    out = []
+    for a in apps:
+        u = await db.users.find_one({"id": a["user_id"]}, {"_id": 0})
+        if not u:
+            continue
+        scores = await db.job_scores.find_one({"user_id": u["id"]})
+        score = ((scores or {}).get("scores", {}) or {}).get(job_id, {})
+        out.append({
+            "application_id": a["id"],
+            "candidate": {
+                "id": u["id"],
+                "name": u["name"],
+                "email": u["email"],
+                "profile": u.get("profile", {}),
+            },
+            "status": a["status"],
+            "applied_at": a["created_at"],
+            "match_score": score.get("score"),
+            "match_reasons": score.get("reasons", []),
+        })
+    out.sort(key=lambda x: x.get("match_score") or 0, reverse=True)
+    return {"job": _to_job(job).model_dump(), "candidates": out}
 
 
 # --- Seed ---
@@ -547,11 +815,21 @@ async def seed_jobs():
             docs.append({
                 "id": str(uuid.uuid4()),
                 **j,
+                "source": "seed",
+                "apply_url": "",
                 "posted_at": datetime.now(timezone.utc).isoformat(),
             })
         if docs:
             await db.jobs.insert_many(docs)
-            logger.info(f"Seeded {len(docs)} jobs")
+            logger.info(f"Seeded {len(docs)} sample jobs")
+    # Sync real jobs in the background (non-blocking)
+    asyncio.create_task(sync_real_jobs())
+
+
+@api.post("/jobs/sync")
+async def trigger_job_sync(user=Depends(current_user)):
+    n = await sync_real_jobs()
+    return {"inserted": n}
 
 
 # --- Mount ---

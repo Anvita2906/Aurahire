@@ -21,9 +21,18 @@ export default function Nav() {
 
         {user && user.onboarded && (
           <nav className="hidden sm:flex items-center gap-1 text-sm">
-            <TabLink to="/swipe" testId="nav-discover">Discover</TabLink>
-            <TabLink to="/tracker" testId="nav-tracker">Tracker</TabLink>
-            <TabLink to="/profile" testId="nav-profile">Profile</TabLink>
+            {user.role === "recruiter" ? (
+              <>
+                <TabLink to="/recruiter" testId="nav-recruiter">My roles</TabLink>
+                <TabLink to="/profile" testId="nav-profile">Profile</TabLink>
+              </>
+            ) : (
+              <>
+                <TabLink to="/swipe" testId="nav-discover">Discover</TabLink>
+                <TabLink to="/tracker" testId="nav-tracker">Tracker</TabLink>
+                <TabLink to="/profile" testId="nav-profile">Profile</TabLink>
+              </>
+            )}
           </nav>
         )}
 

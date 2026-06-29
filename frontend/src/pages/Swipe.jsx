@@ -2,37 +2,51 @@ import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { motion, useMotionValue, useTransform, AnimatePresence } from "framer-motion";
 import api from "@/lib/api";
+import { useAuth } from "@/lib/auth";
 import { toast } from "sonner";
 import { Heart, X, MapPin, Briefcase, DollarSign, Sparkles, Loader2 } from "lucide-react";
 
 export default function Swipe() {
   const [jobs, setJobs] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [progress, setProgress] = useState({ ready: true, progress: 0, total: 0 });
   const nav = useNavigate();
+  const { refresh } = useAuth();
 
   const load = async () => {
-    setLoading(true);
     try {
       const { data } = await api.get("/jobs/feed");
-      setJobs(data);
+      setProgress({ ready: data.ready, progress: data.progress, total: data.total });
+      setJobs(data.jobs || []);
+      setLoading(false);
+      return data.ready;
     } catch (e) {
+      setLoading(false);
       if (e?.response?.status === 400) nav("/onboarding");
       else toast.error("Failed to load jobs");
-    } finally {
-      setLoading(false);
+      return true;
     }
   };
 
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => { load(); }, []);
+  useEffect(() => {
+    let timer;
+    const tick = async () => {
+      const ready = await load();
+      if (!ready) {
+        timer = setTimeout(tick, 2500);
+      } else {
+        refresh();
+      }
+    };
+    tick();
+    return () => clearTimeout(timer);
+  }, []);
 
   const handleSwipe = async (job, direction) => {
     setJobs((prev) => prev.filter((j) => j.id !== job.id));
     try {
       await api.post(`/jobs/${job.id}/swipe`, { direction });
-      if (direction === "right") {
-        toast.success(`Applied to ${job.title} at ${job.company}`);
-      }
+      if (direction === "right") toast.success(`Applied to ${job.title} at ${job.company}`);
     } catch {
       toast.error("Swipe failed");
     }
@@ -42,6 +56,35 @@ export default function Swipe() {
     return (
       <div className="min-h-[calc(100vh-73px)] flex items-center justify-center">
         <Loader2 className="h-6 w-6 animate-spin text-zinc-500" />
+      </div>
+    );
+  }
+
+  // Background scoring in progress
+  if (!progress.ready) {
+    const pct = progress.total > 0 ? Math.round((progress.progress / progress.total) * 100) : 0;
+    return (
+      <div data-testid="scoring-progress" className="min-h-[calc(100vh-73px)] flex items-center justify-center px-6">
+        <div className="max-w-md w-full text-center">
+          <div className="h-12 w-12 rounded-full bg-white/5 border border-white/10 flex items-center justify-center mx-auto mb-6">
+            <Sparkles className="h-5 w-5 text-zinc-300 animate-pulse" />
+          </div>
+          <h2 className="font-display text-2xl text-white tracking-tight mb-2">
+            Curating your deck
+          </h2>
+          <p className="text-zinc-500 text-sm mb-8">
+            Our AI is scoring {progress.total} roles against your profile. This takes ~15s.
+          </p>
+          <div className="h-1 w-full bg-white/10 rounded-full overflow-hidden">
+            <motion.div
+              className="h-full bg-white"
+              initial={{ width: 0 }}
+              animate={{ width: `${Math.max(5, pct)}%` }}
+              transition={{ duration: 0.6 }}
+            />
+          </div>
+          <div className="text-xs text-zinc-500 mt-2">{progress.progress} of {progress.total}</div>
+        </div>
       </div>
     );
   }
@@ -65,9 +108,7 @@ export default function Swipe() {
 
         <div className="relative w-full aspect-[3/4] max-w-md mx-auto">
           <AnimatePresence>
-            {jobs.length === 0 && !loading && (
-              <EmptyDeck onReload={load} />
-            )}
+            {jobs.length === 0 && (<EmptyDeck onReload={load} />)}
             {jobs.slice(0, 3).map((job, idx) => (
               <SwipeCard
                 key={job.id}
@@ -131,10 +172,8 @@ function SwipeCard({ job, index, onSwipe, topMost }) {
       transition={{ type: "spring", stiffness: 200, damping: 25 }}
       className="absolute inset-0 rounded-3xl overflow-hidden bg-zinc-900 border border-white/10 cursor-grab active:cursor-grabbing"
     >
-      {/* Decorative gradient */}
       <div className="absolute inset-x-0 top-0 h-32 bg-gradient-to-b from-white/5 to-transparent pointer-events-none" />
 
-      {/* Stamps */}
       <motion.div
         style={{ opacity: likeOpacity }}
         className="absolute top-8 right-8 border-4 border-emerald-400 text-emerald-400 px-4 py-2 rounded-lg font-display font-bold text-2xl tracking-widest rotate-12 z-20"
@@ -151,7 +190,9 @@ function SwipeCard({ job, index, onSwipe, topMost }) {
       <div className="relative h-full p-7 flex flex-col">
         <div className="flex items-start justify-between gap-3 mb-1">
           <div className="text-xs uppercase tracking-[0.18em] text-zinc-500 font-bold">
-            {job.company}
+            {job.company} {job.source && job.source !== "seed" && (
+              <span className="ml-1 text-emerald-400 normal-case tracking-normal">· live</span>
+            )}
           </div>
           <div className={`flex items-center gap-1 text-sm font-medium ${scoreColor}`}>
             <Sparkles className="h-3 w-3" /> {score}%
@@ -165,13 +206,13 @@ function SwipeCard({ job, index, onSwipe, topMost }) {
         <div className="space-y-2 text-sm text-zinc-400 mb-5">
           <Row icon={<MapPin className="h-3.5 w-3.5" />}>{job.location}</Row>
           <Row icon={<Briefcase className="h-3.5 w-3.5" />}>{job.type} · {job.experience_level}</Row>
-          <Row icon={<DollarSign className="h-3.5 w-3.5" />}>{job.salary_range}</Row>
+          {job.salary_range && <Row icon={<DollarSign className="h-3.5 w-3.5" />}>{job.salary_range}</Row>}
         </div>
 
         <p className="text-zinc-400 text-sm leading-relaxed line-clamp-3 mb-5">{job.description}</p>
 
         <div className="flex flex-wrap gap-1.5 mb-5">
-          {job.skills.slice(0, 6).map((s) => (
+          {(job.skills || []).slice(0, 6).map((s) => (
             <span key={s} className="bg-white/5 border border-white/10 text-zinc-300 px-2.5 py-1 rounded-full text-[11px]">
               {s}
             </span>

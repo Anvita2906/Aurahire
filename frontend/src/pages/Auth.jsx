@@ -3,26 +3,39 @@ import { useNavigate } from "react-router-dom";
 import { useAuth } from "@/lib/auth";
 import { motion } from "framer-motion";
 import { toast } from "sonner";
-import { Sparkles } from "lucide-react";
+import { Sparkles, User, Building2 } from "lucide-react";
+import api from "@/lib/api";
 
 export default function Auth() {
   const [mode, setMode] = useState("signup");
+  const [role, setRole] = useState("candidate");
   const [name, setName] = useState("");
+  const [companyName, setCompanyName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
-  const { login, signup } = useAuth();
+  const { login, refresh } = useAuth();
   const nav = useNavigate();
 
   const submit = async (e) => {
     e.preventDefault();
     setLoading(true);
     try {
-      const user = mode === "signup"
-        ? await signup(name, email, password)
-        : await login(email, password);
+      let user;
+      if (mode === "signup") {
+        const { data } = await api.post("/auth/signup", {
+          name, email, password, role, company_name: companyName,
+        });
+        localStorage.setItem("ah_token", data.token);
+        await refresh();
+        user = data.user;
+      } else {
+        user = await login(email, password);
+      }
       toast.success(mode === "signup" ? "Welcome to AuraHire." : "Welcome back.");
-      nav(user.onboarded ? "/swipe" : "/onboarding");
+      if (user.role === "recruiter") nav("/recruiter");
+      else if (!user.onboarded) nav("/onboarding");
+      else nav("/swipe");
     } catch (err) {
       toast.error(err?.response?.data?.detail || "Something went wrong");
     } finally {
@@ -52,18 +65,53 @@ export default function Auth() {
           </p>
         </div>
 
+        {mode === "signup" && (
+          <div className="grid grid-cols-2 gap-3 mb-6">
+            <RoleBtn
+              testId="role-candidate"
+              active={role === "candidate"}
+              onClick={() => setRole("candidate")}
+              icon={<User className="h-4 w-4" />}
+              label="I'm a candidate"
+              hint="Find your match"
+            />
+            <RoleBtn
+              testId="role-recruiter"
+              active={role === "recruiter"}
+              onClick={() => setRole("recruiter")}
+              icon={<Building2 className="h-4 w-4" />}
+              label="I'm a recruiter"
+              hint="Hire the right one"
+            />
+          </div>
+        )}
+
         <form onSubmit={submit} className="space-y-5">
           {mode === "signup" && (
-            <Field label="Full name">
-              <input
-                data-testid="signup-name-input"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                required
-                placeholder="Ada Lovelace"
-                className="w-full bg-transparent border-b border-white/10 focus:border-white/40 px-1 py-3 outline-none text-white placeholder:text-zinc-600 transition-colors"
-              />
-            </Field>
+            <>
+              <Field label={role === "recruiter" ? "Your name" : "Full name"}>
+                <input
+                  data-testid="signup-name-input"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  required
+                  placeholder={role === "recruiter" ? "Alex Carter" : "Ada Lovelace"}
+                  className="w-full bg-transparent border-b border-white/10 focus:border-white/40 px-1 py-3 outline-none text-white placeholder:text-zinc-600 transition-colors"
+                />
+              </Field>
+              {role === "recruiter" && (
+                <Field label="Company">
+                  <input
+                    data-testid="signup-company-input"
+                    value={companyName}
+                    onChange={(e) => setCompanyName(e.target.value)}
+                    required
+                    placeholder="Acme Inc."
+                    className="w-full bg-transparent border-b border-white/10 focus:border-white/40 px-1 py-3 outline-none text-white placeholder:text-zinc-600 transition-colors"
+                  />
+                </Field>
+              )}
+            </>
           )}
           <Field label="Email">
             <input
@@ -120,5 +168,24 @@ function Field({ label, children }) {
       <span className="eyebrow mb-2 block">{label}</span>
       {children}
     </label>
+  );
+}
+
+function RoleBtn({ active, onClick, icon, label, hint, testId }) {
+  return (
+    <button
+      type="button"
+      data-testid={testId}
+      onClick={onClick}
+      className={`flex flex-col items-start gap-1.5 p-4 rounded-xl border transition-all text-left ${
+        active
+          ? "bg-white text-zinc-900 border-white"
+          : "bg-zinc-900 text-zinc-300 border-white/10 hover:border-white/30"
+      }`}
+    >
+      {icon}
+      <span className="font-medium text-sm">{label}</span>
+      <span className={`text-xs ${active ? "text-zinc-700" : "text-zinc-500"}`}>{hint}</span>
+    </button>
   );
 }

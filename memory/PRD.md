@@ -1,62 +1,36 @@
-# AuraHire — Product Requirements Document
+# AuraHire — PRD
 
 ## Original Problem Statement
-Job hunting today is noisy: candidates spam applications, recruiters drown in unqualified resumes. AuraHire uses AI to show each candidate only the jobs that genuinely fit them — saving time on both sides.
+AI-matched job marketplace: candidates see only relevant jobs; recruiters get pre-qualified applicants.
 
-## User Personas
-- **Active candidate (P0)** — currently job-hunting, wants curated matches not infinite scroll.
-- **Recruiter (P0)** — wants pre-qualified, ranked applicants for posted roles.
-- **Passive candidate (P1)** — happy in role, open to right-fit opportunities.
-
-## Core Requirements
-- AI-driven personalization (resume parsing, qualifying questions, per-job match scoring).
-- Swipe interaction for low-friction job triage.
-- Private application pipeline with notes (Applied → Interviewing → Offer → Closed).
-- Recruiter side: post role, see AI-ranked applicants.
-- Real job-board data, not just seeds.
-- Elegant, premium UI (dark Outfit+Manrope theme).
+## Personas
+- Candidate (P0), Recruiter (P0), Passive candidate (P1).
 
 ## Phase 1 — Shipped (Feb 2026)
-- Email/password auth (JWT, 14-day expiry).
-- Resume ingestion (PDF or paste), parsed by Claude Sonnet 4.5.
-- AI-generated qualifying questions (4 per candidate).
-- AI-scored job feed (36 seeded jobs).
-- Swipe deck UI with framer-motion drag.
-- Kanban job tracker (status only).
-- Profile page (read-only).
+JWT auth · AI resume parsing (Claude Sonnet 4.5) · qualifying questions · AI-scored swipe deck · kanban tracker · profile page.
 
 ## Phase 2 — Shipped (Feb 2026)
-- **Role-based signup**: candidate vs recruiter on signup; recruiters skip onboarding and land on `/recruiter`.
-- **Background parallel scoring**: after onboarding, jobs are scored in async batches of 8; `/jobs/feed` returns `{ready, progress, total, jobs}`; frontend polls and shows progress UI. ~100 jobs scored in ~6–15s (down from 30–60s).
-- **Real job ingestion**: on backend startup, pull jobs from Greenhouse Job Board API (Airbnb, Stripe, Notion, Figma, Vercel, Ramp, Doordash, Anthropic) + Remotive public API. Total deck grew from 36 → 102 live jobs.
-- **Recruiter portal** (`/recruiter`): post a role (full form), view list of own roles, drill into ranked candidate list per role (with AI match score & reasons).
-- **Profile edit** modal — change summary, skills, target roles, seniority, years. Invalidates score cache so deck re-ranks.
-- **Resume re-upload** modal — re-parses resume and refreshes profile.
-- **Application notes** — freeform notes per application on the tracker card (PATCH supports notes-only).
+Role-based signup (candidate/recruiter) · recruiter portal (post role, view AI-ranked candidates) · real job ingestion from Greenhouse + Remotive (36 → 102 jobs) · parallel background scoring with progress polling (~6–15s) · profile edit & resume re-upload · application notes.
+
+## Phase 3 — Shipped (Feb 2026)
+- **Periodic re-sync**: Greenhouse + Remotive resync every 24 h via background asyncio task.
+- **On-demand email digests** (Resend): "Email me top matches" button on /profile sends top 5 scored roles as a styled HTML email. Currently delivers only to the Resend account owner (`anvitasingh99@gmail.com`) until a domain is verified on Resend.
+- **In-app messaging**: per-application thread, polling every 5 s. Surfaced as "Message" on candidate tracker cards and "Message candidate" on recruiter candidate rows.
+- **AI cover letter drafts**: per-application "Cover letter" button on the tracker → Claude-drafted letter, editable in a modal, copy-to-clipboard, regenerate.
+- **PWA install**: web manifest + Apple meta tags so the app can be installed on iOS/Android home screens. Mobile swipe gestures already work via framer-motion drag.
+
+## Backlog
+**P0**: Verified-domain digests (waiting on user); recurring weekly digest cron.
+**P1**: WebSocket real-time messaging; recruiter swipes through candidates (Tinder-for-recruiters); interview-prep AI.
+**P2**: Referrals/sharing; funnel analytics for recruiters; multi-resume profiles.
 
 ## Architecture
-- **Backend**: FastAPI + Motor, Claude Sonnet 4.5 via Emergent Universal Key, httpx for external feeds.
-- **Frontend**: React 19 + react-router 7 + framer-motion + Tailwind + shadcn + sonner.
-- **Collections**: users, jobs, applications, swipes, job_scores.
+FastAPI + Motor (Mongo) · Claude Sonnet 4.5 via Emergent universal key · Resend for email · React 19 + react-router 7 + framer-motion + Tailwind + shadcn.
 
-## Phase 3 — Backlog (Prioritized)
-**P0**
-- Email digests of new top matches (Resend integration once user provides key).
-- Recurring sync of Greenhouse/Remotive (cron) instead of startup-only.
-
-**P1**
-- Mobile-optimized swipe gestures + PWA install.
-- Recruiter messaging to applied candidates.
-- AI-drafted cover letter per application.
-- Saved searches / preference page (location/comp filters).
-
-**P2**
-- Interview-prep assistant per company.
-- Funnel analytics for recruiters.
-- Referral / share-with-friend mechanic.
+Collections: users, jobs, applications, swipes, job_scores, messages.
 
 ## Test Credentials
 See `/app/memory/test_credentials.md`.
 
 ## Last Updated
-2026-02 — Phase 2 shipped. Backend 100% verified, UI flows verified for new features.
+2026-02 — Phase 3 shipped, all new endpoints backend-verified end-to-end.

@@ -11,6 +11,7 @@ from datetime import datetime, timezone, timedelta
 from typing import List, Optional, Annotated, Literal
 
 import httpx
+import resend
 from fastapi import FastAPI, APIRouter, HTTPException, Depends, UploadFile, File, Form, BackgroundTasks
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from dotenv import load_dotenv
@@ -39,6 +40,10 @@ JWT_ALG = "HS256"
 JWT_EXPIRES_HRS = 24 * 14
 EMERGENT_LLM_KEY = os.environ.get("EMERGENT_LLM_KEY")
 LLM_MODEL = ("anthropic", "claude-sonnet-4-5-20250929")
+RESEND_API_KEY = os.environ.get("RESEND_API_KEY")
+SENDER_EMAIL = os.environ.get("SENDER_EMAIL", "onboarding@resend.dev")
+if RESEND_API_KEY:
+    resend.api_key = RESEND_API_KEY
 
 pwd_ctx = CryptContext(schemes=["bcrypt"], deprecated="auto")
 bearer = HTTPBearer(auto_error=False)
@@ -159,6 +164,20 @@ class NewJobReq(BaseModel):
     experience_level: str = "Mid"
     skills: List[str] = []
     description: str
+
+
+class MessageReq(BaseModel):
+    text: str
+
+
+class Message(BaseModel):
+    id: str
+    application_id: str
+    sender_id: str
+    sender_role: str  # "candidate" | "recruiter"
+    sender_name: str
+    text: str
+    created_at: str
 
 
 # --- Auth utils ---
@@ -805,6 +824,155 @@ async def list_candidates_for_job(job_id: str, user=Depends(require_recruiter)):
     return {"job": _to_job(job).model_dump(), "candidates": out}
 
 
+# --- Messaging ---
+async def _can_access_application(user: dict, app_doc: dict) -> bool:
+    if user["id"] == app_doc["user_id"]:
+        return True
+    if user.get("role") == "recruiter":
+        job = await db.jobs.find_one({"id": app_doc["job_id"]}, {"_id": 0})
+        if job and job.get("posted_by") == user["id"]:
+            return True
+    return False
+
+
+@api.get("/applications/{app_id}/messages", response_model=List[Message])
+async def list_messages(app_id: str, user=Depends(current_user)):
+    a = await db.applications.find_one({"id": app_id}, {"_id": 0})
+    if not a or not await _can_access_application(user, a):
+        raise HTTPException(status_code=404, detail="Application not found")
+    msgs = await db.messages.find({"application_id": app_id}, {"_id": 0}).sort("created_at", 1).to_list(500)
+    return [Message(**m) for m in msgs]
+
+
+@api.post("/applications/{app_id}/messages", response_model=Message)
+async def post_message(app_id: str, req: MessageReq, user=Depends(current_user)):
+    a = await db.applications.find_one({"id": app_id}, {"_id": 0})
+    if not a or not await _can_access_application(user, a):
+        raise HTTPException(status_code=404, detail="Application not found")
+    text = req.text.strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="Empty message")
+    msg = {
+        "id": str(uuid.uuid4()),
+        "application_id": app_id,
+        "sender_id": user["id"],
+        "sender_role": user.get("role", "candidate"),
+        "sender_name": user["name"],
+        "text": text,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.messages.insert_one(msg)
+    return Message(**msg)
+
+
+# --- AI Cover Letter ---
+@api.post("/applications/{app_id}/cover-letter")
+async def generate_cover_letter(app_id: str, user=Depends(current_user)):
+    a = await db.applications.find_one({"id": app_id, "user_id": user["id"]}, {"_id": 0})
+    if not a:
+        raise HTTPException(status_code=404, detail="Application not found")
+    job = await db.jobs.find_one({"id": a["job_id"]}, {"_id": 0})
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    profile = user.get("profile", {})
+    resume = (user.get("resume_text") or "")[:2500]
+    system = ("You are an expert career writer. Draft a concise, warm, specific cover letter — "
+              "max 220 words, no clichés, in the candidate's voice. Return ONLY the letter text.")
+    prompt = f"""CANDIDATE: {user['name']}
+PROFILE: {json.dumps(profile)}
+RESUME SNIPPET: {resume}
+
+JOB:
+{job['title']} at {job['company']} ({job['location']})
+{job.get('description', '')[:800]}
+
+Write a cover letter to {job['company']} for the {job['title']} role. Open with a specific
+hook (no "I'm excited to apply"), tie 1–2 resume facts to job needs, end with a confident close.
+No address blocks, no Sincerely line, just the body."""
+    try:
+        letter = await llm_call(system, prompt, f"cover-{uuid.uuid4()}")
+    except Exception as e:
+        logger.exception("Cover letter generation failed")
+        raise HTTPException(status_code=500, detail=f"AI generation failed: {e}")
+
+    letter = letter.strip()
+    await db.applications.update_one(
+        {"id": app_id},
+        {"$set": {"cover_letter": letter, "updated_at": datetime.now(timezone.utc).isoformat()}},
+    )
+    return {"cover_letter": letter}
+
+
+# --- Email digest (on-demand) ---
+def _digest_html(name: str, jobs: List[dict]) -> str:
+    rows = ""
+    for j in jobs:
+        score = j.get("match_score") or 0
+        rows += f"""<tr><td style="padding:14px 0;border-bottom:1px solid #eee;">
+<div style="font-size:11px;color:#888;letter-spacing:.18em;text-transform:uppercase;font-weight:700">
+{j['company']} · {score}% match</div>
+<div style="font-size:17px;color:#111;font-weight:600;margin:4px 0">{j['title']}</div>
+<div style="font-size:13px;color:#555">{j['location']} · {j.get('experience_level','')}</div>
+</td></tr>"""
+    return f"""<html><body style="font-family:-apple-system,Helvetica,Arial,sans-serif;background:#fafafa;padding:30px">
+<table width="560" cellpadding="0" cellspacing="0" style="margin:auto;background:#fff;padding:36px;border-radius:14px">
+<tr><td>
+<div style="font-size:11px;letter-spacing:.22em;color:#888;font-weight:700;text-transform:uppercase">AuraHire · Top matches</div>
+<h1 style="font-size:28px;color:#111;margin:8px 0 6px 0;letter-spacing:-.02em">Hi {name},</h1>
+<p style="color:#555;font-size:15px;line-height:1.5;margin:0 0 24px 0">
+Here are your highest-fit roles right now — ranked by AI against your profile.</p>
+<table width="100%" cellpadding="0" cellspacing="0">{rows}</table>
+<p style="color:#888;font-size:12px;margin-top:28px">Open AuraHire to swipe through these and the rest of your deck.</p>
+</td></tr></table></body></html>"""
+
+
+@api.post("/profile/send-digest")
+async def send_digest(user=Depends(current_user)):
+    if not RESEND_API_KEY:
+        raise HTTPException(status_code=500, detail="Email not configured")
+    if not user.get("onboarded"):
+        raise HTTPException(status_code=400, detail="Finish onboarding first")
+    # top 5 jobs (unswipped, scored)
+    swiped = await db.swipes.find({"user_id": user["id"]}, {"job_id": 1, "_id": 0}).to_list(2000)
+    swiped_ids = {s["job_id"] for s in swiped}
+    all_jobs = await db.jobs.find({}, {"_id": 0}).to_list(500)
+    cache = await db.job_scores.find_one({"user_id": user["id"]}) or {}
+    scores = cache.get("scores", {})
+    fresh = [j for j in all_jobs if j["id"] not in swiped_ids]
+    for j in fresh:
+        j["match_score"] = (scores.get(j["id"]) or {}).get("score") or 0
+    fresh.sort(key=lambda x: x["match_score"], reverse=True)
+    top = fresh[:5]
+    if not top:
+        raise HTTPException(status_code=400, detail="No matches to send yet")
+
+    params = {
+        "from": SENDER_EMAIL,
+        "to": [user["email"]],
+        "subject": f"Your top {len(top)} AuraHire matches",
+        "html": _digest_html(user["name"], top),
+    }
+    try:
+        result = await asyncio.to_thread(resend.Emails.send, params)
+    except Exception as e:
+        logger.exception("resend failed")
+        raise HTTPException(status_code=500, detail=f"Email send failed: {e}")
+    return {"sent_to": user["email"], "count": len(top), "email_id": result.get("id") if isinstance(result, dict) else None}
+
+
+# --- Periodic re-sync ---
+async def periodic_job_sync():
+    """Run sync_real_jobs every 24h."""
+    await asyncio.sleep(60)  # let app warm up
+    while True:
+        try:
+            await sync_real_jobs()
+        except Exception:
+            logger.exception("periodic sync failed")
+        await asyncio.sleep(24 * 60 * 60)
+
+
 # --- Seed ---
 @app.on_event("startup")
 async def seed_jobs():
@@ -824,6 +992,8 @@ async def seed_jobs():
             logger.info(f"Seeded {len(docs)} sample jobs")
     # Sync real jobs in the background (non-blocking)
     asyncio.create_task(sync_real_jobs())
+    # Periodic re-sync every 24h
+    asyncio.create_task(periodic_job_sync())
 
 
 @api.post("/jobs/sync")

@@ -2,7 +2,9 @@ import { useEffect, useState } from "react";
 import { motion } from "framer-motion";
 import api from "@/lib/api";
 import { toast } from "sonner";
-import { Loader2, MapPin, DollarSign, StickyNote } from "lucide-react";
+import { Loader2, MapPin, DollarSign, StickyNote, MessageCircle, Sparkles, Copy } from "lucide-react";
+import { useAuth } from "@/lib/auth";
+import MessagesPanel from "@/components/MessagesPanel";
 
 const COLUMNS = [
   { key: "applied", label: "Applied", hint: "Awaiting reply" },
@@ -14,6 +16,8 @@ const COLUMNS = [
 export default function Tracker() {
   const [apps, setApps] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [chatOpen, setChatOpen] = useState(null);
+  const { user } = useAuth();
 
   const load = async () => {
     setLoading(true);
@@ -95,6 +99,7 @@ export default function Tracker() {
                       application={a}
                       onStatus={(s) => updateStatus(a.id, s)}
                       onNotes={(n) => updateNotes(a.id, n)}
+                      onChat={() => setChatOpen(a)}
                     />
                   ))}
                   {list.length === 0 && (
@@ -108,18 +113,47 @@ export default function Tracker() {
           })}
         </div>
       </div>
+
+      {chatOpen && (
+        <MessagesPanel
+          applicationId={chatOpen.id}
+          currentUserId={user?.id}
+          onClose={() => setChatOpen(null)}
+          title={`${chatOpen.job?.title} · ${chatOpen.job?.company}`}
+        />
+      )}
     </div>
   );
 }
 
-function ApplicationCard({ application, onStatus, onNotes }) {
+function ApplicationCard({ application, onStatus, onNotes, onChat }) {
   const j = application.job;
   const [showNotes, setShowNotes] = useState(false);
   const [draft, setDraft] = useState(application.notes || "");
+  const [letter, setLetter] = useState(application.cover_letter || "");
+  const [showLetter, setShowLetter] = useState(false);
+  const [genBusy, setGenBusy] = useState(false);
   if (!j) return null;
   const save = () => {
     if (draft !== application.notes) onNotes(draft);
     setShowNotes(false);
+  };
+  const generateLetter = async () => {
+    setGenBusy(true);
+    try {
+      const { data } = await api.post(`/applications/${application.id}/cover-letter`);
+      setLetter(data.cover_letter);
+      setShowLetter(true);
+      toast.success("Cover letter drafted.");
+    } catch {
+      toast.error("Could not generate");
+    } finally {
+      setGenBusy(false);
+    }
+  };
+  const copyLetter = async () => {
+    await navigator.clipboard.writeText(letter);
+    toast.success("Copied to clipboard");
   };
   return (
     <motion.div
@@ -187,6 +221,57 @@ function ApplicationCard({ application, onStatus, onNotes }) {
         <p className="text-xs text-zinc-400 mt-2 italic leading-relaxed line-clamp-3">
           {application.notes}
         </p>
+      )}
+
+      <div className="grid grid-cols-2 gap-2 mt-2">
+        <button
+          data-testid={`chat-btn-${application.id}`}
+          onClick={onChat}
+          className="flex items-center justify-center gap-1.5 text-xs text-zinc-400 hover:text-white px-2 py-1.5 rounded-lg border border-white/10 hover:border-white/30 transition-colors"
+        >
+          <MessageCircle className="h-3 w-3" /> Message
+        </button>
+        <button
+          data-testid={`cover-letter-btn-${application.id}`}
+          onClick={letter ? () => setShowLetter(true) : generateLetter}
+          disabled={genBusy}
+          className="flex items-center justify-center gap-1.5 text-xs text-zinc-400 hover:text-white px-2 py-1.5 rounded-lg border border-white/10 hover:border-white/30 transition-colors disabled:opacity-50"
+        >
+          <Sparkles className="h-3 w-3" />
+          {genBusy ? "Drafting..." : letter ? "View letter" : "Cover letter"}
+        </button>
+      </div>
+
+      {showLetter && letter && (
+        <div onClick={() => setShowLetter(false)} className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-6">
+          <motion.div
+            initial={{ opacity: 0, scale: 0.96 }} animate={{ opacity: 1, scale: 1 }}
+            onClick={(e) => e.stopPropagation()}
+            data-testid={`cover-letter-modal-${application.id}`}
+            className="bg-zinc-950 border border-white/10 rounded-2xl p-7 max-w-lg w-full max-h-[80vh] overflow-y-auto"
+          >
+            <div className="eyebrow mb-2">AI cover letter · {j.company}</div>
+            <h3 className="font-display text-xl text-white mb-4">{j.title}</h3>
+            <textarea
+              value={letter}
+              onChange={(e) => setLetter(e.target.value)}
+              rows={14}
+              className="w-full bg-zinc-900 border border-white/10 focus:border-white/30 rounded-xl p-4 text-sm text-zinc-200 outline-none resize-y leading-relaxed"
+              data-testid={`cover-letter-textarea-${application.id}`}
+            />
+            <div className="flex justify-between items-center mt-4">
+              <button onClick={generateLetter} disabled={genBusy} className="text-xs text-zinc-400 hover:text-white">
+                Regenerate
+              </button>
+              <div className="flex gap-2">
+                <button onClick={() => setShowLetter(false)} className="px-4 py-2 text-sm text-zinc-400 hover:text-white">Close</button>
+                <button data-testid={`copy-cover-letter-${application.id}`} onClick={copyLetter} className="bg-white text-zinc-900 px-4 py-2 rounded-full text-sm font-medium hover:bg-zinc-200 inline-flex items-center gap-1.5">
+                  <Copy className="h-3.5 w-3.5" /> Copy
+                </button>
+              </div>
+            </div>
+          </motion.div>
+        </div>
       )}
     </motion.div>
   );

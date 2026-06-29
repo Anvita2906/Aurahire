@@ -3,14 +3,28 @@ import { useAuth } from "@/lib/auth";
 import { motion } from "framer-motion";
 import api from "@/lib/api";
 import { toast } from "sonner";
-import { Pencil, Upload, Loader2, X, FileText } from "lucide-react";
+import { Pencil, Upload, Loader2, X, FileText, Mail } from "lucide-react";
 
 export default function Profile() {
   const { user, refresh } = useAuth();
   const [editing, setEditing] = useState(false);
   const [resumeOpen, setResumeOpen] = useState(false);
+  const [sending, setSending] = useState(false);
   if (!user) return null;
   const p = user.profile || {};
+  const isCandidate = (user.role || "candidate") === "candidate";
+
+  const sendDigest = async () => {
+    setSending(true);
+    try {
+      const { data } = await api.post("/profile/send-digest");
+      toast.success(`Digest of ${data.count} matches sent to ${data.sent_to}.`);
+    } catch (e) {
+      toast.error(e?.response?.data?.detail || "Could not send digest");
+    } finally {
+      setSending(false);
+    }
+  };
 
   return (
     <div data-testid="profile-page" className="min-h-[calc(100vh-73px)] px-6 py-12">
@@ -36,13 +50,25 @@ export default function Profile() {
             >
               <Pencil className="h-3 w-3" /> Edit profile
             </button>
-            <button
-              data-testid="reupload-resume-btn"
-              onClick={() => setResumeOpen(true)}
-              className="flex items-center gap-1.5 text-xs text-zinc-300 hover:text-white border border-white/10 hover:border-white/30 px-3 py-2 rounded-full transition-colors"
-            >
-              <Upload className="h-3 w-3" /> Re-upload resume
-            </button>
+            {isCandidate && (
+              <>
+                <button
+                  data-testid="reupload-resume-btn"
+                  onClick={() => setResumeOpen(true)}
+                  className="flex items-center gap-1.5 text-xs text-zinc-300 hover:text-white border border-white/10 hover:border-white/30 px-3 py-2 rounded-full transition-colors"
+                >
+                  <Upload className="h-3 w-3" /> Re-upload resume
+                </button>
+                <button
+                  data-testid="send-digest-btn"
+                  onClick={sendDigest}
+                  disabled={sending}
+                  className="flex items-center gap-1.5 text-xs text-zinc-900 bg-white hover:bg-zinc-200 px-3 py-2 rounded-full font-medium transition-colors disabled:opacity-60"
+                >
+                  <Mail className="h-3 w-3" /> {sending ? "Sending..." : "Email me top matches"}
+                </button>
+              </>
+            )}
           </div>
         </div>
 

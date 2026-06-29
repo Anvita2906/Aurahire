@@ -3,7 +3,8 @@ import { motion } from "framer-motion";
 import api from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { toast } from "sonner";
-import { Plus, Users, MapPin, Briefcase, Sparkles, X, Loader2, ArrowLeft } from "lucide-react";
+import { Plus, Users, MapPin, Briefcase, Sparkles, X, Loader2, ArrowLeft, MessageCircle } from "lucide-react";
+import MessagesPanel from "@/components/MessagesPanel";
 
 export default function Recruiter() {
   const { user } = useAuth();
@@ -183,6 +184,8 @@ function PostJobModal({ defaultCompany, onClose, onPosted }) {
 function CandidateList({ jobId, onBack }) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [chatApp, setChatApp] = useState(null);
+  const { user } = useAuth();
   useEffect(() => {
     api.get(`/recruiter/jobs/${jobId}/candidates`).then(({ data }) => setData(data))
       .catch(() => toast.error("Failed to load candidates"))
@@ -241,11 +244,26 @@ function CandidateList({ jobId, onBack }) {
                     </ul>
                   </div>
                 )}
+                <button
+                  data-testid={`message-candidate-${c.candidate.id}`}
+                  onClick={() => setChatApp({ id: c.application_id, name: c.candidate.name })}
+                  className="mt-4 inline-flex items-center gap-1.5 text-xs text-zinc-300 hover:text-white border border-white/10 hover:border-white/30 px-3 py-1.5 rounded-full transition-colors"
+                >
+                  <MessageCircle className="h-3 w-3" /> Message candidate
+                </button>
               </div>
             ))}
           </div>
         )}
       </div>
+      {chatApp && (
+        <MessagesPanel
+          applicationId={chatApp.id}
+          currentUserId={user?.id}
+          onClose={() => setChatApp(null)}
+          title={`Conversation with ${chatApp.name}`}
+        />
+      )}
     </div>
   );
 }
